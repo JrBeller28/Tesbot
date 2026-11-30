@@ -1133,7 +1133,7 @@ def run_cell7(driver, gc):
             f"{traceback.format_exc()}"
         )
 # =============================================================================
-# CELL 5 — iDempiere ERP → tab "IP_iDempiere"
+# CELL 5 — iDempiere ERP → tab "MMR_iDempiere"
 # =============================================================================
 def convert_xls_to_xlsx(xls_path):
     xlsx_path = xls_path.replace(".xls", ".xlsx")
@@ -1195,17 +1195,18 @@ def select_date_erp(driver, label_text, index):
 
 def run_cell5(driver, gc):
     print("\n" + "="*60)
-    print("  🤖  CELL 5 — iDempiere ERP → tab 'IP_iDempiere'")
+    print("  🤖  CELL 5 — iDempiere ERP → tab 'MMR_iDempiere'")
     print("="*60)
     try:
         driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": C5_DOWNLOAD_DIR})
         print(f"  ✅  CDP dialihkan → {C5_DOWNLOAD_DIR}")
     except Exception as e: print(f"  ⚠️  CDP: {e}")
 
-    c5_wait = WebDriverWait(driver, 20)
+c5_wait = WebDriverWait(driver, 20)
     try:
         print("  🌐  Membuka halaman login iDempiere ...")
         driver.get(ERP_URL); time.sleep(5)
+        
         print("  🔑  Proses Login ...")
         user_xpath = "(//input[contains(@class, 'z-textbox') or @type='text'])[1]"
         pass_xpath = "//input[@type='password']"
@@ -1217,24 +1218,91 @@ def run_cell5(driver, gc):
         driver.execute_script("arguments[0].click();", login_btn)
         print("  ⏳  Menunggu workspace (15s) ..."); time.sleep(15)
 
-        print("  📂  Membuka menu Transaction Detail ...")
-        menu_item = c5_wait.until(EC.element_to_be_clickable((By.XPATH, "//span[normalize-space(text())='Transaction Detail']")))
+        print("  📂  Membuka menu Material Receipt Details ...")
+        menu_item = c5_wait.until(EC.element_to_be_clickable((By.XPATH, "//span[normalize-space(text())='Material Receipt Details']")))
         driver.execute_script("arguments[0].click();", menu_item); time.sleep(8)
 
-        select_date_erp(driver, "Movement Date", 1)
-        select_date_erp(driver, "Movement Date", 2)
+        # =====================================================================
+        # 1. ISI ORGANIZATION: AMT_PT. Alfa Maju Tama
+        # =====================================================================
+        print("  🏢  Memilih Organization: AMT_PT. Alfa Maju Tama ...")
+        org_target = "AMT_PT. Alfa Maju Tama"
+        # Cari input di sebelah label Organization
+        org_input_xpath = "//*[normalize-space(text())='Organization']/ancestor::tr[1]//input[contains(@class, 'z-combobox-input') or @type='text']"
+        org_input = c5_wait.until(EC.element_to_be_clickable((By.XPATH, org_input_xpath)))
+        org_input.click()
+        org_input.clear()
+        org_input.send_keys(org_target)
+        time.sleep(1.5)
+        
+        # Coba klik opsi dari dropdown popup ZK jika muncul, jika tidak tekan Enter/Tab
+        try:
+            org_opt = driver.find_element(By.XPATH, f"//td[contains(@class, 'z-comboitem-text') and contains(., '{org_target}')] | //li[contains(., '{org_target}')]")
+            driver.execute_script("arguments[0].click();", org_opt)
+        except:
+            org_input.send_keys(Keys.ENTER)
+            org_input.send_keys(Keys.TAB)
+        time.sleep(1)
+        print(f"  ✅  Organization diisi: {org_target}")
 
-        print("  🚀  Klik tombol OK ...")
-        ok_xpath = "//button[contains(translate(normalize-space(.), 'ok', 'OK'), 'OK') or @title='OK'] | //a[contains(translate(normalize-space(.), 'ok', 'OK'), 'OK')]"
+        # =====================================================================
+        # 2. ISI MOVEMENT DATE: Tanggal 01 bulan ini s/d Hari ini
+        # =====================================================================
+        today = datetime.date.today()
+        first_day = today.replace(day=1)
+        
+        # NOTE: Sesuaikan format tanggal di bawah ini dengan format default iDempiere Anda 
+        # Umumnya di Indonesia/iDempiere memakai "%d/%m/%Y" atau "%d-%m-%Y" atau "%Y-%m-%d"
+        date_format = "%d/%m/%Y" 
+        str_start_date = first_day.strftime(date_format)
+        str_end_date   = today.strftime(date_format)
+        
+        print(f"  📅  Mengisi Movement Date: {str_start_date} s/d {str_end_date} ...")
+        # Ambil kedua input tanggal yang berada di baris (tr) yang sama dengan label 'Movement Date'
+        date_inputs_xpath = "//*[normalize-space(text())='Movement Date']/ancestor::tr[1]//input[contains(@class, 'z-datebox-input') or @type='text']"
+        date_inputs = c5_wait.until(EC.presence_of_all_elements_located((By.XPATH, date_inputs_xpath)))
+        
+        if len(date_inputs) >= 2:
+            # Input Tanggal Awal (Tanggal 01 bulan ini)
+            date_inputs[0].click()
+            date_inputs[0].clear()
+            date_inputs[0].send_keys(str_start_date)
+            date_inputs[0].send_keys(Keys.TAB)
+            time.sleep(0.5)
+            
+            # Input Tanggal Akhir / To (Hari ini)
+            date_inputs[1].click()
+            date_inputs[1].clear()
+            date_inputs[1].send_keys(str_end_date)
+            date_inputs[1].send_keys(Keys.TAB)
+            time.sleep(1)
+            print("  ✅  Movement Date berhasil diisi!")
+        else:
+            raise Exception(f"Input Movement Date tidak ditemukan lengkap (ditemukan {len(date_inputs)} kolom).")
+
+        # =====================================================================
+        # 3. KLIK TOMBOL OK DI POJOK KANAN BAWAH
+        # =====================================================================
+        print("  🚀  Klik tombol OK di bagian bawah ...")
+        # Mengambil tombol OK yang aktif/visible di bagian bawah form parameter
+        ok_xpath = "//button[contains(@class, 'z-button') and (normalize-space(.)='OK' or @title='OK')]"
         clicked = False
         for btn in reversed(driver.find_elements(By.XPATH, ok_xpath)):
-            if btn.is_displayed():
+            if btn.is_displayed() and btn.is_enabled():
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
-                time.sleep(1); driver.execute_script("arguments[0].click();", btn)
-                clicked = True; print("   ✅ OK diklik!"); break
-        if not clicked: raise Exception("Tombol OK tidak ditemukan.")
+                time.sleep(0.5)
+                driver.execute_script("arguments[0].click();", btn)
+                clicked = True
+                print("  ✅  OK diklik!")
+                break
+        if not clicked: 
+            raise Exception("Tombol OK di bagian bawah tidak ditemukan.")
+            
         print("  ⏳  Generate report (20s) ..."); time.sleep(20)
 
+        # =====================================================================
+        # 4. UBAH FORMAT KE XLS & SAVE TO FILE
+        # =====================================================================
         print("  🔄  Format → XLS ...")
         pdf_selects = driver.find_elements(By.XPATH, "//select[option[contains(text(), 'PDF')]]")
         if pdf_selects:
@@ -1255,8 +1323,10 @@ def run_cell5(driver, gc):
         else: driver.find_element(By.XPATH, "//*[text()='Save to File']").click()
         print("  ✅  Save to File diklik"); time.sleep(10)
 
-    except Exception as e: print(f"\n  ❌  {e}\n{traceback.format_exc()}")
+    except Exception as e: 
+        print(f"\n  ❌  {e}\n{traceback.format_exc()}")
 
+    # Bagian upload ke Google Sheet tetap sama
     try:
         files = os.listdir(C5_DOWNLOAD_DIR)
         if files:
@@ -1265,11 +1335,13 @@ def run_cell5(driver, gc):
             print(f"\n  ✅  File ditemukan: {os.path.basename(latest_file)}")
             if latest_file.lower().endswith(".xls") and not latest_file.lower().endswith(".xlsx"):
                 latest_file = convert_xls_to_xlsx(latest_file)
-            exp = save_to_export(latest_file, "MonitorSuratJalan_IP_iDempiere")
-            url = save_to_gsheet(gc, latest_file, "IP_iDempiere", "Monitor SJ IP (iDempiere)")
-            bot_footer(exp, url, "IP_iDempiere")
-        else: print("\n  ⚠️  Tidak ada file di folder download ERP.")
-    except Exception as e: print(f"\n  ⚠️  Gagal konversi/upload: {e}")
+            exp = save_to_export(latest_file, "MaterialReceiptDetails")
+            url = save_to_gsheet(gc, latest_file, "MMR_iDempiere", "Monitor MMR (iDempiere)")
+            bot_footer(exp, url, "MMR_iDempiere")
+        else: 
+            print("\n  ⚠️  Tidak ada file di folder download ERP.")
+    except Exception as e: 
+        print(f"\n  ⚠️  Gagal konversi/upload: {e}")
 
 # =============================================================================
 # MAIN — 1 driver, 1 login, 6 tab
