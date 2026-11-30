@@ -1226,7 +1226,6 @@ def run_cell5(driver, gc):
                 driver.find_element(By.ID, "proceed-link").click()
                 time.sleep(5)
             except Exception:
-                # Alternatif ketik 'thisisunsafe' langsung di halaman peringatan Chrome
                 from selenium.webdriver.common.action_chains import ActionChains
                 ActionChains(driver).send_keys("thisisunsafe").perform()
                 time.sleep(5)
@@ -1291,7 +1290,9 @@ def run_cell5(driver, gc):
         except Exception:
             org_input.send_keys(Keys.ENTER)
             org_input.send_keys(Keys.TAB)
-        time.sleep(1)
+        
+        # Tunggu ZK selesai re-render setelah Organization diisi
+        time.sleep(2.5)
         print(f"  ✅  Organization diisi: {org_target}")
 
         # =====================================================================
@@ -1306,23 +1307,29 @@ def run_cell5(driver, gc):
         
         print(f"  📅  Mengisi Movement Date: {str_start_date} s/d {str_end_date} ...")
         date_inputs_xpath = "//*[normalize-space(text())='Movement Date']/ancestor::tr[1]//input[contains(@class, 'z-datebox-input') or @type='text']"
-        date_inputs = c5_wait.until(EC.presence_of_all_elements_located((By.XPATH, date_inputs_xpath)))
         
-        if len(date_inputs) >= 2:
-            date_inputs[0].click()
-            date_inputs[0].clear()
-            date_inputs[0].send_keys(str_start_date)
-            date_inputs[0].send_keys(Keys.TAB)
-            time.sleep(0.5)
+        # Ambil dan isi Input Tanggal Awal (index 0)
+        date_inputs_start = c5_wait.until(EC.presence_of_all_elements_located((By.XPATH, date_inputs_xpath)))
+        if len(date_inputs_start) < 2:
+            raise Exception(f"Input Movement Date tidak ditemukan lengkap (ditemukan {len(date_inputs_start)} kolom).")
             
-            date_inputs[1].click()
-            date_inputs[1].clear()
-            date_inputs[1].send_keys(str_end_date)
-            date_inputs[1].send_keys(Keys.TAB)
-            time.sleep(1)
-            print("  ✅  Movement Date berhasil diisi!")
-        else:
-            raise Exception(f"Input Movement Date tidak ditemukan lengkap (ditemukan {len(date_inputs)} kolom).")
+        date_inputs_start[0].click()
+        date_inputs_start[0].clear()
+        date_inputs_start[0].send_keys(str_start_date)
+        date_inputs_start[0].send_keys(Keys.TAB)
+        
+        # Tunggu ZK selesai re-render DOM sebelum mengambil kotak tanggal kedua
+        time.sleep(1.5)
+        
+        # Re-fetch elemen DOM untuk Input Tanggal Akhir / To (index 1)
+        date_inputs_end = c5_wait.until(EC.presence_of_all_elements_located((By.XPATH, date_inputs_xpath)))
+        date_inputs_end[1].click()
+        date_inputs_end[1].clear()
+        date_inputs_end[1].send_keys(str_end_date)
+        date_inputs_end[1].send_keys(Keys.TAB)
+        
+        time.sleep(1.5)
+        print("  ✅  Movement Date berhasil diisi!")
 
         # =====================================================================
         # 3. KLIK TOMBOL OK DI POJOK KANAN BAWAH
@@ -1342,6 +1349,53 @@ def run_cell5(driver, gc):
             raise Exception("Tombol OK di bagian bawah tidak ditemukan.")
             
         print("  ⏳  Generate report (20s) ..."); time.sleep(20)
+
+        # =====================================================================
+        # 4. UBAH FORMAT KE XLS & SAVE TO FILE
+        # =====================================================================
+        print("  🔄  Format → XLS ...")
+        pdf_selects = driver.find_elements(By.XPATH, "//select[option[contains(text(), 'PDF')]]")
+        if pdf_selects:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", pdf_selects[0])
+            time.sleep(1); Select(pdf_selects[0]).select_by_visible_text("XLS")
+        else:
+            pdf_icon_xpath = "//input[@value='PDF']/following-sibling::* | //span[text()='PDF']/ancestor::*[contains(@class, 'combo')]//i"
+            pdf_btn = c5_wait.until(EC.element_to_be_clickable((By.XPATH, pdf_icon_xpath)))
+            driver.execute_script("arguments[0].click();", pdf_btn); time.sleep(1.5)
+            xls_opt = c5_wait.until(EC.element_to_be_clickable((By.XPATH, "//li[text()='XLS'] | //span[text()='XLS'] | //div[contains(@class, 'comboitem') and text()='XLS']")))
+            driver.execute_script("arguments[0].click();", xls_opt)
+        print("  ✅  Format → XLS"); time.sleep(3)
+
+        print("  📥  Klik 'Save to File' ...")
+        save_btn_xpath = "//*[contains(text(), 'Save to File')]/ancestor-or-self::button | //button[contains(., 'Save to File')]"
+        save_btns = driver.find_elements(By.XPATH, save_btn_xpath)
+        if save_btns: driver.execute_script("arguments[0].click();", save_btns[0])
+        else: driver.find_element(By.XPATH, "//*[text()='Save to File']").click()
+        print("  ✅  Save to File diklik"); time.sleep(10)
+
+    except Exception as e: 
+        print(f"\n  ❌  {e}\n{traceback.format_exc()}")
+        try:
+            driver.save_screenshot(os.path.join(C5_DOWNLOAD_DIR, "error_c5.png"))
+        except Exception:
+            pass
+
+    # Bagian upload ke Google Sheet
+    try:
+        files = [f for f in os.listdir(C5_DOWNLOAD_DIR) if not f.endswith(".png")]
+        if files:
+            full_paths  = [os.path.join(C5_DOWNLOAD_DIR, f) for f in files]
+            latest_file = max(full_paths, key=os.path.getmtime)
+            print(f"\n  ✅  File ditemukan: {os.path.basename(latest_file)}")
+            if latest_file.lower().endswith(".xls") and not latest_file.lower().endswith(".xlsx"):
+                latest_file = convert_xls_to_xlsx(latest_file)
+            exp = save_to_export(latest_file, "MaterialReceiptDetails")
+            url = save_to_gsheet(gc, latest_file, "MMR_iDempiere", "Monitor MMR (iDempiere)")
+            bot_footer(exp, url, "MMR_iDempiere")
+        else: 
+            print("\n  ⚠️  Tidak ada file di folder download ERP.")
+    except Exception as e: 
+        print(f"\n  ⚠️  Gagal konversi/upload: {e}")
 
         # =====================================================================
         # 4. UBAH FORMAT KE XLS & SAVE TO FILE
