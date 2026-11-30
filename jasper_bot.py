@@ -1363,24 +1363,76 @@ def run_cell5(driver, gc):
         # 4. UBAH FORMAT KE XLS & SAVE TO FILE
         # =====================================================================
         print("  🔄  Format → XLS ...")
-        pdf_selects = driver.find_elements(By.XPATH, "//select[option[contains(text(), 'PDF')]]")
-        if pdf_selects:
-            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", pdf_selects[0])
-            time.sleep(1); Select(pdf_selects[0]).select_by_visible_text("XLS")
-        else:
-            pdf_icon_xpath = "//input[@value='PDF']/following-sibling::* | //span[text()='PDF']/ancestor::*[contains(@class, 'combo')]//i"
-            pdf_btn = c5_wait.until(EC.element_to_be_clickable((By.XPATH, pdf_icon_xpath)))
-            driver.execute_script("arguments[0].click();", pdf_btn); time.sleep(1.5)
-            xls_opt = c5_wait.until(EC.element_to_be_clickable((By.XPATH, "//li[text()='XLS'] | //span[text()='XLS'] | //div[contains(@class, 'comboitem') and text()='XLS']")))
-            driver.execute_script("arguments[0].click();", xls_opt)
-        print("  ✅  Format → XLS"); time.sleep(3)
+        xls_keywords = ["XLS", "XLSX", "Excel", "EXCEL"]
+        format_selected = False
+
+        # Cek semua <select> yang memiliki opsi format ekspor (bukan sembarang <select> berisi PDF)
+        for sel in driver.find_elements(By.TAG_NAME, "select"):
+            if not sel.is_displayed():
+                continue
+            s_obj = Select(sel)
+            opt_texts = [o.text.strip() for o in s_obj.options]
+            for kw in xls_keywords:
+                matched = [o.text.strip() for o in s_obj.options if kw.lower() in o.text.strip().lower()]
+                if matched:
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", sel)
+                    time.sleep(0.5)
+                    s_obj.select_by_visible_text(matched[0])
+                    print(f"  ✅  Format dipilih (<select>): {matched[0]}")
+                    format_selected = True
+                    break
+            if format_selected:
+                break
+
+        # Jika bukan <select> HTML biasa, coba ZK combobox / dropdown popup
+        if not format_selected:
+            combo_btns = driver.find_elements(
+                By.XPATH,
+                "//input[contains(@class, 'z-combobox-input')]/following-sibling::a | "
+                "//input[contains(@class, 'z-combobox-input')]/following-sibling::i | "
+                "//span[contains(@class, 'z-combobox')]//a"
+            )
+            for cbtn in reversed(combo_btns):
+                if cbtn.is_displayed():
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cbtn)
+                    time.sleep(0.5)
+                    driver.execute_script("arguments[0].click();", cbtn)
+                    time.sleep(1.5)
+                    for kw in xls_keywords:
+                        opts = driver.find_elements(
+                            By.XPATH,
+                            f"//td[contains(@class, 'z-comboitem-text') and contains(translate(., 'xls', 'XLS'), '{kw.upper()}')] | "
+                            f"//li[contains(translate(., 'xls', 'XLS'), '{kw.upper()}')]"
+                        )
+                        visible_opts = [o for o in opts if o.is_displayed()]
+                        if visible_opts:
+                            driver.execute_script("arguments[0].click();", visible_opts[0])
+                            print(f"  ✅  Format dipilih (ZK combo): {visible_opts[0].text.strip()}")
+                            format_selected = True
+                            break
+                    if format_selected:
+                        break
+
+        if not format_selected:
+            print("  ⚠️  Dropdown XLS tidak ditemukan, mencoba langsung klik Save to File ...")
+
+        time.sleep(3)
 
         print("  📥  Klik 'Save to File' ...")
-        save_btn_xpath = "//*[contains(text(), 'Save to File')]/ancestor-or-self::button | //button[contains(., 'Save to File')]"
-        save_btns = driver.find_elements(By.XPATH, save_btn_xpath)
-        if save_btns: driver.execute_script("arguments[0].click();", save_btns[0])
-        else: driver.find_element(By.XPATH, "//*[text()='Save to File']").click()
-        print("  ✅  Save to File diklik"); time.sleep(10)
+        save_btn_xpath = (
+            "//*[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')]/ancestor-or-self::button | "
+            "//button[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')] | "
+            "//*[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')]"
+        )
+        save_btns = [b for b in driver.find_elements(By.XPATH, save_btn_xpath) if b.is_displayed()]
+        if save_btns:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", save_btns[0])
+            time.sleep(0.5)
+            driver.execute_script("arguments[0].click();", save_btns[0])
+        else:
+            raise Exception("Tombol 'Save to File' tidak ditemukan.")
+        print("  ✅  Save to File diklik")
+        time.sleep(10)
 
     except Exception as e: 
         print(f"\n  ❌  {e}\n{traceback.format_exc()}")
