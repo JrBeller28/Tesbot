@@ -1203,25 +1203,54 @@ def run_cell5(driver, gc):
     except Exception as e: 
         print(f"  ⚠️  CDP: {e}")
 
-    c5_wait = WebDriverWait(driver, 20)
+    c5_wait = WebDriverWait(driver, 30)
     try:
-        print("  🌐  Membuka halaman login iDempiere ...")
-        driver.get(ERP_URL); time.sleep(5)
-        
-        print("  🔑  Proses Login ...")
-        user_xpath = "(//input[contains(@class, 'z-textbox') or @type='text'])[1]"
-        pass_xpath = "//input[@type='password']"
-        user_input = c5_wait.until(EC.element_to_be_clickable((By.XPATH, user_xpath)))
-        pass_input = c5_wait.until(EC.element_to_be_clickable((By.XPATH, pass_xpath)))
-        user_input.clear(); user_input.send_keys(ERP_USER)
-        pass_input.clear(); pass_input.send_keys(ERP_PASS)
-        login_btn = driver.find_element(By.XPATH, "//button[contains(., 'OK')] | //div[contains(@class, 'login-btn')]")
-        driver.execute_script("arguments[0].click();", login_btn)
-        print("  ⏳  Menunggu workspace (15s) ..."); time.sleep(15)
+        print(f"  🌐  Membuka halaman iDempiere ({ERP_URL}) ...")
+        driver.get(ERP_URL)
+        time.sleep(8)
+        print(f"  📄  Judul halaman: {driver.title} | URL: {driver.current_url}")
+
+        # Cek apakah sudah login (menu langsung terlihat)
+        already_logged_in = len(driver.find_elements(By.XPATH, "//span[normalize-space(text())='Material Receipt Details']")) > 0
+
+        if not already_logged_in:
+            print("  🔑  Proses Login ...")
+            # Jika form login ada di dalam iframe, pindah ke iframe tersebut
+            iframes = driver.find_elements(By.TAG_NAME, "iframe")
+            for idx, frame in enumerate(iframes):
+                driver.switch_to.frame(frame)
+                if len(driver.find_elements(By.XPATH, "//input[@type='password']")) > 0:
+                    print(f"  🖼️  Form login ditemukan di iframe ke-{idx}")
+                    break
+                driver.switch_to.default_content()
+
+            # Ambil input password dulu sebagai patokan, lalu cari input text yang visible di atasnya
+            pass_xpath = "//input[@type='password' and not(@disabled)]"
+            pass_input = c5_wait.until(EC.visibility_of_element_located((By.XPATH, pass_xpath)))
+            
+            user_xpath = "(//input[(contains(@class, 'z-textbox') or @type='text' or not(@type)) and not(@type='hidden') and not(@disabled)])[1]"
+            user_input = c5_wait.until(EC.visibility_of_element_located((By.XPATH, user_xpath)))
+            
+            user_input.click()
+            user_input.clear()
+            user_input.send_keys(ERP_USER)
+            
+            pass_input.click()
+            pass_input.clear()
+            pass_input.send_keys(ERP_PASS)
+            
+            login_btn = driver.find_element(By.XPATH, "//button[contains(., 'OK')] | //div[contains(@class, 'login-btn')]")
+            driver.execute_script("arguments[0].click();", login_btn)
+            driver.switch_to.default_content()
+            print("  ⏳  Menunggu workspace (15s) ...")
+            time.sleep(15)
+        else:
+            print("  ✅  Sesi iDempiere sudah aktif, melewati proses login.")
 
         print("  📂  Membuka menu Material Receipt Details ...")
         menu_item = c5_wait.until(EC.element_to_be_clickable((By.XPATH, "//span[normalize-space(text())='Material Receipt Details']")))
-        driver.execute_script("arguments[0].click();", menu_item); time.sleep(8)
+        driver.execute_script("arguments[0].click();", menu_item)
+        time.sleep(8)
 
         # =====================================================================
         # 1. ISI ORGANIZATION: AMT_PT. Alfa Maju Tama
@@ -1259,14 +1288,12 @@ def run_cell5(driver, gc):
         date_inputs = c5_wait.until(EC.presence_of_all_elements_located((By.XPATH, date_inputs_xpath)))
         
         if len(date_inputs) >= 2:
-            # Input Tanggal Awal (Tanggal 01 bulan ini)
             date_inputs[0].click()
             date_inputs[0].clear()
             date_inputs[0].send_keys(str_start_date)
             date_inputs[0].send_keys(Keys.TAB)
             time.sleep(0.5)
             
-            # Input Tanggal Akhir / To (Hari ini)
             date_inputs[1].click()
             date_inputs[1].clear()
             date_inputs[1].send_keys(str_end_date)
@@ -1320,10 +1347,15 @@ def run_cell5(driver, gc):
 
     except Exception as e: 
         print(f"\n  ❌  {e}\n{traceback.format_exc()}")
+        # Simpan screenshot debug jika terjadi error
+        try:
+            driver.save_screenshot(os.path.join(C5_DOWNLOAD_DIR, "error_c5.png"))
+        except Exception:
+            pass
 
-    # Bagian upload ke Google Sheet tetap sama
+    # Bagian upload ke Google Sheet
     try:
-        files = os.listdir(C5_DOWNLOAD_DIR)
+        files = [f for f in os.listdir(C5_DOWNLOAD_DIR) if not f.endswith(".png")]
         if files:
             full_paths  = [os.path.join(C5_DOWNLOAD_DIR, f) for f in files]
             latest_file = max(full_paths, key=os.path.getmtime)
