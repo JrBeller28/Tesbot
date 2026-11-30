@@ -1201,13 +1201,36 @@ def run_cell5(driver, gc):
         driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": C5_DOWNLOAD_DIR})
         print(f"  ✅  CDP dialihkan → {C5_DOWNLOAD_DIR}")
     except Exception as e: 
-        print(f"  ⚠️  CDP: {e}")
+        print(f"  ⚠️  CDP Download: {e}")
+
+    # Bypass SSL / Privacy Error via Chrome DevTools Protocol (CDP)
+    try:
+        driver.execute_cdp_cmd("Security.enable", {})
+        driver.execute_cdp_cmd("Security.setIgnoreCertificateErrors", {"ignore": True})
+        print("  🔓  CDP SSL bypass diaktifkan")
+    except Exception as e:
+        print(f"  ⚠️  CDP SSL: {e}")
 
     c5_wait = WebDriverWait(driver, 30)
     try:
         print(f"  🌐  Membuka halaman iDempiere ({ERP_URL}) ...")
         driver.get(ERP_URL)
-        time.sleep(8)
+        time.sleep(5)
+
+        # Jika Chrome masih menampilkan halaman "Privacy error", klik Advanced -> Proceed
+        if "Privacy error" in driver.title or len(driver.find_elements(By.ID, "details-button")) > 0:
+            print("  🛡️  Mendeteksi Privacy Error, melakukan bypass manual ...")
+            try:
+                driver.find_element(By.ID, "details-button").click()
+                time.sleep(1)
+                driver.find_element(By.ID, "proceed-link").click()
+                time.sleep(5)
+            except Exception:
+                # Alternatif ketik 'thisisunsafe' langsung di halaman peringatan Chrome
+                from selenium.webdriver.common.action_chains import ActionChains
+                ActionChains(driver).send_keys("thisisunsafe").perform()
+                time.sleep(5)
+
         print(f"  📄  Judul halaman: {driver.title} | URL: {driver.current_url}")
 
         # Cek apakah sudah login (menu langsung terlihat)
@@ -1215,7 +1238,6 @@ def run_cell5(driver, gc):
 
         if not already_logged_in:
             print("  🔑  Proses Login ...")
-            # Jika form login ada di dalam iframe, pindah ke iframe tersebut
             iframes = driver.find_elements(By.TAG_NAME, "iframe")
             for idx, frame in enumerate(iframes):
                 driver.switch_to.frame(frame)
@@ -1224,7 +1246,6 @@ def run_cell5(driver, gc):
                     break
                 driver.switch_to.default_content()
 
-            # Ambil input password dulu sebagai patokan, lalu cari input text yang visible di atasnya
             pass_xpath = "//input[@type='password' and not(@disabled)]"
             pass_input = c5_wait.until(EC.visibility_of_element_located((By.XPATH, pass_xpath)))
             
@@ -1347,7 +1368,6 @@ def run_cell5(driver, gc):
 
     except Exception as e: 
         print(f"\n  ❌  {e}\n{traceback.format_exc()}")
-        # Simpan screenshot debug jika terjadi error
         try:
             driver.save_screenshot(os.path.join(C5_DOWNLOAD_DIR, "error_c5.png"))
         except Exception:
