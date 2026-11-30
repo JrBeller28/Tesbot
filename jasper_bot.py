@@ -1214,6 +1214,24 @@ def run_cell5(driver, gc):
     print("\n" + "="*60)
     print("  🤖  CELL 5 — iDempiere ERP → tab 'MMR_iDempiere'")
     print("="*60)
+
+    def _set_zk_date_input(el, val_str):
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+        time.sleep(0.3)
+        try:
+            el.click()
+            el.clear()
+            el.send_keys(val_str)
+            el.send_keys(Keys.TAB)
+        except Exception:
+            driver.execute_script("""
+                arguments[0].focus();
+                arguments[0].value = arguments[1];
+                arguments[0].dispatchEvent(new Event('input', { bubbles: true }));
+                arguments[0].dispatchEvent(new Event('change', { bubbles: true }));
+                arguments[0].dispatchEvent(new Event('blur', { bubbles: true }));
+            """, el, val_str)
+
     try:
         driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": C5_DOWNLOAD_DIR})
         print(f"  ✅  CDP dialihkan → {C5_DOWNLOAD_DIR}")
@@ -1329,14 +1347,14 @@ def run_cell5(driver, gc):
         if len(visible_start) < 2:
             raise Exception(f"Input Movement Date yang terlihat tidak lengkap (ditemukan {len(visible_start)} kolom).")
             
-        _set_zk_date_input(driver, visible_start[0], str_start_date)
+        _set_zk_date_input(visible_start[0], str_start_date)
         time.sleep(1.5)
         
         visible_end = [el for el in driver.find_elements(By.XPATH, date_inputs_xpath) if el.is_displayed() and el.is_enabled()]
         if len(visible_end) < 2:
             raise Exception(f"Input Movement Date (To) yang terlihat tidak ditemukan (ditemukan {len(visible_end)} kolom).")
             
-        _set_zk_date_input(driver, visible_end[1], str_end_date)
+        _set_zk_date_input(visible_end[1], str_end_date)
         time.sleep(1.5)
         print("  ✅  Movement Date berhasil diisi!")
 
@@ -1360,79 +1378,32 @@ def run_cell5(driver, gc):
         print("  ⏳  Generate report (20s) ..."); time.sleep(20)
 
         # =====================================================================
-        # 4. UBAH FORMAT KE XLS & SAVE TO FILE
+        # 4. PILIH FORMAT "xls - XLS" DI DROPDOWN (OTOMATIS DOWNLOAD)
         # =====================================================================
-        print("  🔄  Format → XLS ...")
-        xls_keywords = ["XLS", "XLSX", "Excel", "EXCEL"]
+        print("  🔄  Memilih format 'xls - XLS' (auto-download) ...")
         format_selected = False
 
-        # Cek semua <select> yang memiliki opsi format ekspor (bukan sembarang <select> berisi PDF)
         for sel in driver.find_elements(By.TAG_NAME, "select"):
             if not sel.is_displayed():
                 continue
             s_obj = Select(sel)
-            opt_texts = [o.text.strip() for o in s_obj.options]
-            for kw in xls_keywords:
-                matched = [o.text.strip() for o in s_obj.options if kw.lower() in o.text.strip().lower()]
-                if matched:
+            for opt in s_obj.options:
+                opt_text = opt.text.strip()
+                if opt_text.lower().startswith("xls") and "xlsx" not in opt_text.lower():
                     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", sel)
                     time.sleep(0.5)
-                    s_obj.select_by_visible_text(matched[0])
-                    print(f"  ✅  Format dipilih (<select>): {matched[0]}")
+                    s_obj.select_by_visible_text(opt_text)
+                    print(f"  ✅  Format dipilih: '{opt_text}' (otomatis mendownload...)")
                     format_selected = True
                     break
             if format_selected:
                 break
 
-        # Jika bukan <select> HTML biasa, coba ZK combobox / dropdown popup
         if not format_selected:
-            combo_btns = driver.find_elements(
-                By.XPATH,
-                "//input[contains(@class, 'z-combobox-input')]/following-sibling::a | "
-                "//input[contains(@class, 'z-combobox-input')]/following-sibling::i | "
-                "//span[contains(@class, 'z-combobox')]//a"
-            )
-            for cbtn in reversed(combo_btns):
-                if cbtn.is_displayed():
-                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cbtn)
-                    time.sleep(0.5)
-                    driver.execute_script("arguments[0].click();", cbtn)
-                    time.sleep(1.5)
-                    for kw in xls_keywords:
-                        opts = driver.find_elements(
-                            By.XPATH,
-                            f"//td[contains(@class, 'z-comboitem-text') and contains(translate(., 'xls', 'XLS'), '{kw.upper()}')] | "
-                            f"//li[contains(translate(., 'xls', 'XLS'), '{kw.upper()}')]"
-                        )
-                        visible_opts = [o for o in opts if o.is_displayed()]
-                        if visible_opts:
-                            driver.execute_script("arguments[0].click();", visible_opts[0])
-                            print(f"  ✅  Format dipilih (ZK combo): {visible_opts[0].text.strip()}")
-                            format_selected = True
-                            break
-                    if format_selected:
-                        break
+            raise Exception("Dropdown format 'xls - XLS' tidak ditemukan.")
 
-        if not format_selected:
-            print("  ⚠️  Dropdown XLS tidak ditemukan, mencoba langsung klik Save to File ...")
-
-        time.sleep(3)
-
-        print("  📥  Klik 'Save to File' ...")
-        save_btn_xpath = (
-            "//*[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')]/ancestor-or-self::button | "
-            "//button[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')] | "
-            "//*[contains(translate(normalize-space(.), 'save to file', 'SAVE TO FILE'), 'SAVE TO FILE')]"
-        )
-        save_btns = [b for b in driver.find_elements(By.XPATH, save_btn_xpath) if b.is_displayed()]
-        if save_btns:
-            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", save_btns[0])
-            time.sleep(0.5)
-            driver.execute_script("arguments[0].click();", save_btns[0])
-        else:
-            raise Exception("Tombol 'Save to File' tidak ditemukan.")
-        print("  ✅  Save to File diklik")
-        time.sleep(10)
+        print("  ⏳  Menunggu proses download selesai (15s) ...")
+        time.sleep(15)
 
     except Exception as e: 
         print(f"\n  ❌  {e}\n{traceback.format_exc()}")
@@ -1443,7 +1414,14 @@ def run_cell5(driver, gc):
 
     # Bagian upload ke Google Sheet
     try:
-        files = [f for f in os.listdir(C5_DOWNLOAD_DIR) if not f.endswith(".png")]
+        # Tunggu jika masih ada file sementara (.crdownload / .tmp) yang sedang diunduh
+        for _ in range(10):
+            if any(f.endswith((".crdownload", ".tmp")) for f in os.listdir(C5_DOWNLOAD_DIR)):
+                time.sleep(2)
+            else:
+                break
+
+        files = [f for f in os.listdir(C5_DOWNLOAD_DIR) if not f.endswith((".png", ".crdownload", ".tmp"))]
         if files:
             full_paths  = [os.path.join(C5_DOWNLOAD_DIR, f) for f in files]
             latest_file = max(full_paths, key=os.path.getmtime)
