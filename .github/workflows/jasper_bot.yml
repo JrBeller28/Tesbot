@@ -1,9 +1,8 @@
-# trigger schedule
 name: Run JasperBot
 
 on:
   schedule:
-    - cron: "0 20 * * *"
+    - cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
   workflow_dispatch:
     inputs:
       cell:
@@ -17,7 +16,7 @@ on:
   push:
     branches:
       - main
-  
+
 concurrency:
   group: jasperbot
   cancel-in-progress: false  # run baru ANTRI, tidak cancel run sebelumnya
