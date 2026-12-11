@@ -1,112 +1,92 @@
-name: JasperBot
+name: Run JasperBot
 
 on:
+  schedule:
+- cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
   workflow_dispatch:
     inputs:
       cell:
-        description: 'Cell yang dijalankan, pisah spasi (contoh: 2 3 4 5 6 7)'
-        required: false
-        default: '2 3 4 5 6 7'
-      deadline:
-        description: 'Deadline WIB (contoh: 14:30) — opsional'
+        description: 'Cell yang dijalankan (pisah spasi, e.g: 2 3 4 6 7)'
         required: false
         default: ''
+      deadline:
+        description: 'Deadline WIB (e.g: 14:30)'
+        required: false
+        default: ''
+  push:
+    branches:
+- main
+
+concurrency:
+  group: jasperbot
+  cancel-in-progress: false  # run baru ANTRI, tidak cancel run sebelumnya
 
 jobs:
-  run:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-
+  run-jasperbot:
+    runs-on: self-hosted
+    timeout-minutes: 30
     steps:
-      - name: Checkout
+- name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Setup Python
+- name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
-          restore-keys: ${{ runner.os }}-pip-
-
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
-
-      - name: Install Playwright Chromium
+- name: Install dependencies
         run: |
-          playwright install chromium
-          playwright install-deps chromium
+          pip install selenium webdriver-manager gspread google-auth openpyxl xlrd
 
-      - name: 'Cell 2 — Material Transaction Summary'
-        if: contains(github.event.inputs.cell, '2')
-        continue-on-error: true
+- name: Install Chrome
+        uses: browser-actions/setup-chrome@v1
+
+- name: Run JasperBot
         env:
-          PYTHONUNBUFFERED: "1"
+          JASPER_USERNAME:        ${{ secrets.JASPER_USERNAME }}
+          JASPER_PASSWORD:        ${{ secrets.JASPER_PASSWORD }}
+          JASPER_BASE_URL:        ${{ secrets.JASPER_BASE_URL }}
+          GSHEET_ID:              ${{ secrets.GSHEET_ID }}
           GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
-          JASPER_USER: ${{ secrets.JASPER_USER }}
-          JASPER_PASS: ${{ secrets.JASPER_PASS }}
-        run: python jasper_bot_playwright.py --cell 2
+          ERP_URL:                ${{ secrets.ERP_URL }}
+          ERP_USERNAME:           ${{ secrets.ERP_USERNAME }}
+          ERP_PASSWORD:           ${{ secrets.ERP_PASSWORD }}
+        run: |
+          # Bangun argumen cell
+          CELL_ARGS=""
+          INPUT_CELL="${{ github.event.inputs.cell }}"
+          if [ -n "$INPUT_CELL" ]; then
+            for c in $INPUT_CELL; do
+              CELL_ARGS="$CELL_ARGS --cell $c"
+            done
+          fi
+          # Bangun argumen deadline
+          DEADLINE="${{ github.event.inputs.deadline }}"
+          DEADLINE_ARG=""
+          if [ -n "$DEADLINE" ]; then
+            DEADLINE_ARG="--deadline $DEADLINE"
+            echo "🕐 DEADLINE MODE: target selesai $DEADLINE WIB"
+          else
+            echo "🔄 MODE BIASA: jalankan semua cell"
+          fi
+          python -u jasper_bot.py $CELL_ARGS $DEADLINE_ARG
 
-      - name: 'Cell 3 — Monitor SJ Detail (CO)'
-        if: contains(github.event.inputs.cell, '3')
-        continue-on-error: true
-        env:
-          PYTHONUNBUFFERED: "1"
-          GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
-          JASPER_USER: ${{ secrets.JASPER_USER }}
-          JASPER_PASS: ${{ secrets.JASPER_PASS }}
-        run: python jasper_bot_playwright.py --cell 3
-
-      - name: 'Cell 4 — Monitor SJ In Progress (IP)'
-        if: contains(github.event.inputs.cell, '4')
-        continue-on-error: true
-        env:
-          PYTHONUNBUFFERED: "1"
-          GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
-          JASPER_USER: ${{ secrets.JASPER_USER }}
-          JASPER_PASS: ${{ secrets.JASPER_PASS }}
-        run: python jasper_bot_playwright.py --cell 4
-
-      - name: 'Cell 5 — iDempiere ERP'
-        if: contains(github.event.inputs.cell, '5')
-        continue-on-error: true
-        env:
-          PYTHONUNBUFFERED: "1"
-          GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
-          ERP_USER: ${{ secrets.ERP_USER }}
-          ERP_PASS: ${{ secrets.ERP_PASS }}
-        run: python jasper_bot_playwright.py --cell 5
-
-      - name: 'Cell 6 — Monitor Status Inventory Move (POK)'
-        if: contains(github.event.inputs.cell, '6')
-        continue-on-error: true
-        env:
-          PYTHONUNBUFFERED: "1"
-          GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
-          JASPER_USER: ${{ secrets.JASPER_USER }}
-          JASPER_PASS: ${{ secrets.JASPER_PASS }}
-        run: python jasper_bot_playwright.py --cell 6
-
-      # Screenshot debug — selalu jalan, hanya PNG
-      - name: Upload debug screenshots
+- name: Upload Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshots-${{ github.run_number }}
-          path: /tmp/*.png
-          if-no-files-found: ignore
-          retention-days: 3
+          path: /tmp/screenshots/
+          if-no-files-found: warn
 
-      # Export XLSX — terpisah, tidak campur dengan screenshot
-      - name: Upload export files
+- name: Upload Exports & Downloads
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jasper-exports-${{ github.run_number }}
-          path: /tmp/jasper_exports/*.xlsx
+          name: jasperbot-${{ github.run_number }}
+          path: |
+            /tmp/jasper_downloads/
+            /tmp/jasper_exports/
+            /tmp/erp_downloads/
+          retention-days: 3
           if-no-files-found: ignore
-          retention-days: 7
