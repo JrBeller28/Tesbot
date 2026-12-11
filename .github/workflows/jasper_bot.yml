@@ -2,7 +2,7 @@ name: Run JasperBot
 
 on:
   schedule:
-- cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
+    - cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
   workflow_dispatch:
     inputs:
       cell:
@@ -15,7 +15,7 @@ on:
         default: ''
   push:
     branches:
-- main
+      - main
 
 concurrency:
   group: jasperbot
@@ -23,25 +23,25 @@ concurrency:
 
 jobs:
   run-jasperbot:
-    runs-on: ubuntu-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-- name: Checkout repo
+      - name: Checkout repo
         uses: actions/checkout@v4
 
-- name: Setup Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-- name: Install dependencies
+      - name: Install dependencies
         run: |
           pip install selenium webdriver-manager gspread google-auth openpyxl xlrd
 
-- name: Install Chrome
+      - name: Install Chrome
         uses: browser-actions/setup-chrome@v1
 
-- name: Run JasperBot
+      - name: Run JasperBot
         env:
           JASPER_USERNAME:        ${{ secrets.JASPER_USERNAME }}
           JASPER_PASSWORD:        ${{ secrets.JASPER_PASSWORD }}
@@ -71,7 +71,7 @@ jobs:
           fi
           python -u jasper_bot.py $CELL_ARGS $DEADLINE_ARG
 
-- name: Upload Screenshots
+      - name: Upload Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -79,7 +79,7 @@ jobs:
           path: /tmp/screenshots/
           if-no-files-found: warn
 
-- name: Upload Exports & Downloads
+      - name: Upload Exports & Downloads
         if: always()
         uses: actions/upload-artifact@v4
         with:
