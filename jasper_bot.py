@@ -23,9 +23,13 @@ import openpyxl, xlrd
 # =============================================================================
 # KONFIGURASI
 # =============================================================================
-USERNAME     = "muhammad.prasetyo"
-PASSWORD     = "Adminhqacc12"
-BASE_URL     = "http://report.tangki.id/jasperserver"
+# Kredensial wajib disimpan sebagai GitHub Actions Secrets / environment variables.
+# Jangan menaruh username/password langsung di source code.
+USERNAME = os.environ.get("JASPER_USERNAME", "").strip()
+PASSWORD = os.environ.get("JASPER_PASSWORD", "")
+BASE_URL = os.environ.get(
+    "JASPER_BASE_URL", "http://report.tangki.id/jasperserver"
+).rstrip("/")
 GSHEET_ID    = "1BTAVmWs-9GZpJcO2Kv2zEtV2jy680wHASboIeArqb9U"
 WIB          = timezone(timedelta(hours=7))
 TODAY_STR    = datetime.now(WIB).strftime("%Y-%m-%d")
@@ -38,9 +42,9 @@ SEARCH_DIRS     = [DOWNLOAD_DIR, "/tmp", os.path.expanduser("~")]
 C5_SEARCH_DIRS  = [C5_DOWNLOAD_DIR, "/tmp"]
 EXTENSIONS      = ["*.xls", "*.xlsx", "*.XLS", "*.XLSX"]
 
-ERP_URL  = "https://erp.tangki.id/webui/index.zul"
-ERP_USER = "muhammad.prasetyo"
-ERP_PASS = "Adminhqacc12"
+ERP_URL  = os.environ.get("ERP_URL", "https://erp.tangki.id/webui/index.zul")
+ERP_USER = os.environ.get("ERP_USERNAME", "").strip()
+ERP_PASS = os.environ.get("ERP_PASSWORD", "")
 
 for d in [DOWNLOAD_DIR, C5_DOWNLOAD_DIR, FOLDER_OUT]:
     os.makedirs(d, exist_ok=True)
@@ -64,28 +68,17 @@ def init_gc():
 # =============================================================================
 def make_driver(download_dir=DOWNLOAD_DIR):
     opts = webdriver.ChromeOptions()
-    opts.add_argument("--headless=new")
+    opts.add_argument("--headless")
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
-    opts.add_argument("--disable-gpu")
-    opts.add_argument("--ignore-certificate-errors")
     opts.add_argument("--window-size=1920,1080")
-    opts.add_argument(
-        "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
-    )
-
-    # Opsional: aktifkan proxy jika report.tangki.id memblokir IP luar negeri
-    proxy = os.environ.get("PROXY_SERVER", "").strip()
-    if proxy:
-        opts.add_argument(f"--proxy-server={proxy}")
-        print(f"  🌐 Menggunakan Proxy: {proxy}")
-
-    # 'eager' membuat Selenium tidak hang menunggu gambar/CSS yang lambat
-    opts.page_load_strategy = "eager"
-
+    # Tambahkan User-Agent agar tidak dicurigai sebagai bot standar
+    opts.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36")
+    
     d = webdriver.Chrome(options=opts)
-    d.set_page_load_timeout(180)
+    
+    # PERBAIKAN: Perpanjang timeout load halaman untuk cegah error
+    d.set_page_load_timeout(180) 
     d.set_script_timeout(120)
     d.implicitly_wait(0)
     return d
@@ -316,58 +309,225 @@ def force_export_xlsx(driver, retries=10, delay=10):
         
     return None
 
-def do_login(driver):
-    print("  → Mencoba membuka halaman Login ...")
-    loaded = False
-    for i in range(3):
-        try:
-            driver.get(f"{BASE_URL}/login.html")
-            wait_ready(driver)
-            loaded = True
-            break
-        except Exception as e:
-            print(f"  ⚠️ Gagal buka halaman (Percobaan {i+1}/3): {e}")
-            time.sleep(10 * (i + 1))  # jeda bertahap: 10s, 20s, 30s
+def _first_visible_enabled(driver, locators, allow_readonly=False):
+    """Ambil elemen pertama yang benar-benar terlihat dan dapat digunakan."""
+    for by, selector in locators:
+        for element in driver.find_elements(by, selector):
+            try:
+                if not element.is_displayed() or not element.is_enabled():
+                    continue
+                if not allow_readonly and element.get_attribute("readonly") is not None:
+                    continue
+                return element
+            except WebDriverException:
+                continue
+    return False
 
-    if not loaded:
-        print("  ❌ Server Jasper tidak dapat dijangkau (TIMEOUT). Melewati semua Cell Jasper.")
-        return False
+
+def _jasper_login_error_text(driver):
+    selectors = (
+        ".error", ".errorMessage", ".loginError",
+        "[role='alert']", "#errorMessages", ".alert-danger",
+        ".validation-error", ".jr-mError"
+    )
+    for selector in selectors:
+        try:
+            for element in driver.find_elements(By.CSS_SELECTOR, selector):
+                if element.is_displayed():
+                    message = (element.text or "").strip()
+                    if message:
+                        return message[:300]
+        except WebDriverException:
+            continue
+
+    # Beberapa skin Jasper menampilkan pesan di body tanpa class khusus.
+    try:
+        body = (driver.find_element(By.TAG_NAME, "body").text or "").strip()
+        lower = body.lower()
+        markers = (
+            "invalid username", "invalid password", "incorrect password",
+            "authentication failed", "login failed", "account is locked",
+            "account locked", "username or password"
+        )
+        for marker in markers:
+            pos = lower.find(marker)
+            if pos >= 0:
+                return body[max(0, pos - 80):pos + 220].replace("\n", " ")
+    except WebDriverException:
+        pass
+    return ""
+
+
+def _jasper_login_state(driver):
+    """Kembalikan status sukses/error; False berarti masih menunggu."""
+    error_text = _jasper_login_error_text(driver)
+    if error_text:
+        return ("error", error_text)
+
+    username_visible = _first_visible_enabled(
+        driver, [(By.ID, "j_username"), (By.NAME, "j_username")]
+    )
+    password_visible = _first_visible_enabled(
+        driver,
+        [
+            (By.ID, "j_password_pseudo"),
+            (By.ID, "j_password"),
+            (By.NAME, "j_password"),
+            (By.CSS_SELECTOR, "input[type='password']")
+        ],
+        allow_readonly=True
+    )
 
     try:
-        u_field = WebDriverWait(driver, 40).until(
-            EC.presence_of_element_located((By.ID, "j_username"))
+        current_url = (driver.current_url or "").lower()
+        title = (driver.title or "").lower()
+    except WebDriverException:
+        return False
+
+    chrome_error = any(token in title for token in (
+        "privacy error", "site can't be reached", "this site can’t be reached"
+    )) or "chrome-error://" in current_url
+
+    if chrome_error:
+        return ("error", "Browser menampilkan halaman error/sertifikat, bukan halaman Jasper.")
+
+    # Jangan menganggap sukses jika halaman masih berada di login.html.
+    if not username_visible and not password_visible and "/login" not in current_url:
+        return ("success", "")
+    return False
+
+
+def _save_jasper_login_diagnostics(driver):
+    """Simpan screenshot dan metadata elemen; tidak menyimpan nilai input/password."""
+    screenshot_path = "/tmp/jasper_login_error.png"
+    try:
+        driver.save_screenshot(screenshot_path)
+        print(f"  🖼️ Screenshot diagnostik: {screenshot_path}")
+    except Exception as screenshot_error:
+        print(f"  ⚠️ Gagal menyimpan screenshot: {type(screenshot_error).__name__}")
+
+    try:
+        details = driver.execute_script("""
+            return {
+              url: location.href,
+              title: document.title,
+              inputs: Array.from(document.querySelectorAll('input')).map(function(el) {
+                var r = el.getBoundingClientRect();
+                var s = window.getComputedStyle(el);
+                return {
+                  id: el.id || '', name: el.name || '', type: el.type || '',
+                  visible: !!(r.width && r.height && s.display !== 'none' && s.visibility !== 'hidden'),
+                  disabled: !!el.disabled, readonly: !!el.readOnly
+                };
+              }),
+              iframeCount: document.querySelectorAll('iframe').length
+            };
+        """)
+        print("  🔎 Diagnostik halaman login (tanpa nilai input): " + json.dumps(details, ensure_ascii=False))
+    except Exception as diagnostic_error:
+        print(f"  ⚠️ Diagnostik halaman gagal: {type(diagnostic_error).__name__}: {diagnostic_error}")
+
+
+def do_login(driver):
+    if not USERNAME or not PASSWORD:
+        raise RuntimeError(
+            "Kredensial Jasper belum diatur. Tambahkan JASPER_USERNAME dan "
+            "JASPER_PASSWORD pada GitHub Actions Secrets."
         )
-        u_field.send_keys(USERNAME)
 
+    print("  → Mencoba membuka halaman Login ...")
+    login_url = f"{BASE_URL}/login.html"
+    for attempt in range(1, 4):
         try:
-            p = driver.find_element(By.ID, "j_password_pseudo")
-            p.click()
-            time.sleep(0.5)
-        except Exception:
-            p = driver.find_element(By.ID, "j_password")
-
-        p.send_keys(PASSWORD)
-
-        try:
-            btn = WebDriverWait(driver, 20).until(
-                EC.element_to_be_clickable((By.ID, "submitButton"))
+            driver.get(login_url)
+            WebDriverWait(driver, 40).until(
+                lambda d: d.execute_script("return document.readyState") in ("interactive", "complete")
             )
-            driver.execute_script("arguments[0].click();", btn)
-        except TimeoutException:
-            print("  ⚠️ Tombol submit tidak klikable, mencoba kirim Enter...")
-            p.send_keys(Keys.RETURN)
+            break
+        except Exception as exc:
+            print(
+                f"  ⚠️ Gagal membuka halaman (percobaan {attempt}/3): "
+                f"{type(exc).__name__}: {exc}"
+            )
+            if attempt == 3:
+                _save_jasper_login_diagnostics(driver)
+                raise RuntimeError("Tidak dapat membuka halaman login Jasper.") from exc
+            time.sleep(4)
 
-        time.sleep(10)
-        print("  ✅ Login Berhasil")
+    try:
+        wait = WebDriverWait(driver, 40)
+        username_field = wait.until(lambda d: _first_visible_enabled(
+            d, [(By.ID, "j_username"), (By.NAME, "j_username"),
+                (By.CSS_SELECTOR, "input[name*='user' i]")]
+        ))
+
+        # Jasper dapat memakai j_password atau j_password_pseudo, tergantung skin.
+        password_field = wait.until(lambda d: _first_visible_enabled(
+            d,
+            [
+                (By.ID, "j_password_pseudo"),
+                (By.ID, "j_password"),
+                (By.NAME, "j_password"),
+                (By.CSS_SELECTOR, "input[type='password']")
+            ]
+        ))
+
+        username_field.click()
+        username_field.clear()
+        username_field.send_keys(USERNAME)
+
+        password_field.click()
+        password_field.clear()
+        password_field.send_keys(PASSWORD)
+
+        # Prioritaskan tombol submit standar; Enter hanya sebagai fallback.
+        submit_button = None
+        submit_candidates = [
+            (By.ID, "submitButton"),
+            (By.CSS_SELECTOR, "button[type='submit']"),
+            (By.CSS_SELECTOR, "input[type='submit']"),
+            (By.XPATH, "//button[contains(translate(normalize-space(.),'LOGIN','login'),'login')]")
+        ]
+        try:
+            submit_button = WebDriverWait(driver, 15).until(
+                lambda d: _first_visible_enabled(d, submit_candidates)
+            )
+        except TimeoutException:
+            print("  ⚠️ Tombol submit standar tidak ditemukan; menggunakan Enter.")
+
+        if submit_button is not None:
+            try:
+                submit_button.click()
+            except WebDriverException:
+                # Fallback hanya untuk tombol submit yang terlihat, bukan bypass autentikasi.
+                driver.execute_script("arguments[0].click();", submit_button)
+        else:
+            password_field.send_keys(Keys.RETURN)
+
+        print("  ⏳ Menunggu server mengonfirmasi hasil login ...")
+        try:
+            state = WebDriverWait(driver, 45).until(_jasper_login_state)
+        except TimeoutException as exc:
+            state = False
+            error_text = _jasper_login_error_text(driver)
+            if error_text:
+                raise RuntimeError(f"Login ditolak oleh Jasper: {error_text}") from exc
+            raise RuntimeError(
+                "Login belum terkonfirmasi dalam 45 detik; halaman masih menampilkan "
+                "form login atau belum melakukan redirect. Periksa diagnostik screenshot."
+            ) from exc
+
+        if state[0] == "error":
+            raise RuntimeError(f"Login ditolak / halaman error: {state[1]}")
+
+        print(f"  ✅ Login Jasper terkonfirmasi. URL tujuan: {driver.current_url}")
         return True
 
-    except Exception as e:
-        print(f"  ❌ ERROR Login: {e}")
-        try:
-            driver.save_screenshot("/tmp/error_login.png")
-        except Exception:
-            pass
-        return False
+    except Exception as exc:
+        print(f"  ❌ ERROR Login Jasper: {type(exc).__name__}: {exc}")
+        print(traceback.format_exc())
+        _save_jasper_login_diagnostics(driver)
+        raise
 
 def click_apply_dialog(driver):
     print("\n  🔵 Klik Apply ...")
@@ -1017,15 +1177,13 @@ def run_cell6(driver, gc):
             exp = save_to_export(downloaded, "InventoryMove_InProgress")
             url = save_to_gsheet(gc, downloaded, "IM", "Inventory Move In Progress")
             try:
-                now_str = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 sh = gc.open_by_url(url)
-                worksheet = sh.worksheet("IM")  # Diperbaiki dari "IM_IP" ke "IM"
+                worksheet = sh.worksheet("IM_IP")
                 worksheet.update_acell('C3', f"Terakhir Ditarik: {now_str}")
                 print(f"  🕒  Waktu tarikan dicatat di GSheet sel C3 ({now_str}).")
-            except Exception as e:
-                print(f"  ⚠️  Gagal update cell waktu di GSheet: {e}")
-            bot_footer(exp, url, "IM")  # Diperbaiki dari "IM_IP" ke "IM"
-            
+            except Exception as e: print(f"  ⚠️  Gagal update cell waktu di GSheet: {e}")
+            bot_footer(exp, url, "IM_IP")
         else: print("\n  ⚠️  Download gagal")
     except Exception as e: print(f"\n  ❌  {e}\n{traceback.format_exc()}")
 # =============================================================================
@@ -1235,6 +1393,11 @@ def run_cell5(driver, gc):
     print("\n" + "="*60)
     print("  🤖  CELL 5 — iDempiere ERP → tab 'MMR_iDempiere'")
     print("="*60)
+    if not ERP_USER or not ERP_PASS:
+        raise RuntimeError(
+            "Kredensial ERP belum diatur. Tambahkan ERP_USERNAME dan ERP_PASSWORD "
+            "pada GitHub Actions Secrets untuk menjalankan Cell 5."
+        )
 
     def _set_zk_date_input(el, val_str):
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
@@ -1465,27 +1628,20 @@ def run_all_shared(gc, cells):
         try:
             driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
             print(f"  ✅  CDP download path: {DOWNLOAD_DIR}")
-        except Exception as e:
-            print(f"  ⚠️  CDP: {e}")
+        except Exception as e: print(f"  ⚠️  CDP: {e}")
 
-        jasper_cells = [c for c in cells if c in (2, 3, 4, 6, 7)]
-        jasper_ok = False
+        jasper_cells = [c for c in cells if c in (2, 3, 4 , 6 , 7)]
         if jasper_cells:
             print("\n" + "="*60)
             print("  🔑  LOGIN JASPER (1x untuk semua Cell 2/3/4/6/7)")
             print("="*60)
-            jasper_ok = do_login(driver)
+            do_login(driver)
 
         first_tab = driver.window_handles[0]
         for cell in cells:
-            if cell in (2, 3, 4, 6, 7):
-                if not jasper_ok:
-                    print(f"  ⏭️  Cell {cell} dilewati karena login Jasper gagal.")
-                    continue
-                try:
-                    driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
-                except Exception:
-                    pass
+            if cell in (2, 3, 4 ,6 ,7):
+                try: driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
+                except: pass
                 open_new_tab(driver)
                 if   cell == 2: run_cell2(driver, gc)
                 elif cell == 3: run_cell3(driver, gc)
@@ -1493,18 +1649,16 @@ def run_all_shared(gc, cells):
                 elif cell == 6: run_cell6(driver, gc)
                 elif cell == 7: run_cell7(driver, gc)
                 driver.switch_to.window(first_tab)
-                print("  ↩️   Kembali ke tab utama")
+                print(f"  ↩️   Kembali ke tab utama")
             elif cell == 5:
                 open_new_tab(driver)
                 run_cell5(driver, gc)
                 driver.switch_to.window(first_tab)
-                print("  ↩️   Kembali ke tab utama")
+                print(f"  ↩️   Kembali ke tab utama")
 
     finally:
-        try:
-            driver.quit()
-        except Exception:
-            pass
+        try: driver.quit()
+        except: pass
         print("\n  🔒  Browser ditutup (1x)")
 
 if __name__ == "__main__":
