@@ -64,31 +64,21 @@ def init_gc():
 # =============================================================================
 def make_driver(download_dir=DOWNLOAD_DIR):
     opts = webdriver.ChromeOptions()
-    opts.add_argument("--headless=new")
+    opts.add_argument("--headless")
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
-    opts.add_argument("--disable-gpu")
-    opts.add_argument("--ignore-certificate-errors")
-    opts.add_argument("--allow-insecure-localhost")
-    opts.add_argument("--allow-running-insecure-content")
     opts.add_argument("--window-size=1920,1080")
-    opts.add_argument(
-        "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    )
-    opts.set_capability("acceptInsecureCerts", True)
-
+    # Tambahkan User-Agent agar tidak dicurigai sebagai bot standar
+    opts.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36")
+    
     d = webdriver.Chrome(options=opts)
-    try:
-        d.execute_cdp_cmd("Security.enable", {})
-        d.execute_cdp_cmd("Security.setIgnoreCertificateErrors", {"ignore": True})
-    except Exception:
-        pass
-
-    d.set_page_load_timeout(180)
+    
+    # PERBAIKAN: Perpanjang timeout load halaman untuk cegah error
+    d.set_page_load_timeout(180) 
     d.set_script_timeout(120)
     d.implicitly_wait(0)
     return d
+
 # =============================================================================
 # HELPER FUNCTIONS 
 # =============================================================================
@@ -315,134 +305,50 @@ def force_export_xlsx(driver, retries=10, delay=10):
         
     return None
 
-def _find_login_elements(driver):
-    user_selectors = [
-        (By.ID, "j_username"),
-        (By.NAME, "j_username"),
-        (By.CSS_SELECTOR, "input[id*='user' i], input[name*='user' i]"),
-    ]
-    pass_selectors = [
-        (By.ID, "j_password_pseudo"),
-        (By.ID, "j_password"),
-        (By.NAME, "j_password"),
-        (By.CSS_SELECTOR, "input[type='password']"),
-    ]
-
-    driver.switch_to.default_content()
-    contexts = [None] + driver.find_elements(By.TAG_NAME, "iframe")
-
-    for ctx in contexts:
-        driver.switch_to.default_content()
-        if ctx is not None:
-            try:
-                driver.switch_to.frame(ctx)
-            except Exception:
-                continue
-
-        u_el, p_el = None, None
-        for sel in user_selectors:
-            els = [e for e in driver.find_elements(*sel) if e.is_displayed()]
-            if els:
-                u_el = els[0]
-                break
-        for sel in pass_selectors:
-            els = [e for e in driver.find_elements(*sel) if e.is_displayed()]
-            if els:
-                p_el = els[0]
-                break
-        if u_el and p_el:
-            return u_el, p_el
-
-    driver.switch_to.default_content()
-    return None, None
-
-
 def do_login(driver):
     print("  → Mencoba membuka halaman Login ...")
-    loaded = False
     for i in range(3):
         try:
             driver.get(f"{BASE_URL}/login.html")
             wait_ready(driver)
-            loaded = True
             break
         except Exception as e:
             print(f"  ⚠️ Gagal buka halaman (Percobaan {i+1}/3): {e}")
             time.sleep(5)
-
-    if not loaded:
-        print("  ❌ Server Jasper tidak merespons setelah 3x percobaan.")
-        return False
-
-    # Bypass jika terhalang layar SSL / Privacy Error
-    if "Privacy error" in driver.title or driver.find_elements(By.ID, "details-button"):
-        print("  🛡️ Mendeteksi Privacy Error, melakukan bypass ...")
-        try:
-            driver.find_element(By.ID, "details-button").click()
-            time.sleep(1)
-            driver.find_element(By.ID, "proceed-link").click()
-            time.sleep(5)
-        except Exception:
-            ActionChains(driver).send_keys("thisisunsafe").perform()
-            time.sleep(5)
+            if i == 2: raise e
 
     try:
-        u_field, p_field = None, None
-        deadline = time.time() + 40
-        while time.time() < deadline:
-            u_field, p_field = _find_login_elements(driver)
-            if u_field and p_field:
-                break
-            time.sleep(1)
-
-        if not u_field or not p_field:
-            body_preview = driver.execute_script(
-                "return document.body ? document.body.innerText.slice(0, 400) : '';"
-            )
-            print("  ❌ ERROR: Elemen login tidak muncul setelah 40 detik.")
-            print(f"     • Title : {driver.title}")
-            print(f"     • URL   : {driver.current_url}")
-            print(f"     • Teks  : {repr(body_preview)}")
-            driver.save_screenshot("/tmp/error_login.png")
-            return False
-
-        u_field.clear()
+        u_field = WebDriverWait(driver, 40).until(
+            EC.presence_of_element_located((By.ID, "j_username")))
         u_field.send_keys(USERNAME)
-
-        if p_field.get_attribute("id") == "j_password_pseudo":
-            p_field.click()
+        
+        try:
+            p = driver.find_element(By.ID, "j_password_pseudo")
+            p.click()
             time.sleep(0.5)
-            p_field = driver.find_element(By.ID, "j_password")
+        except:
+            p = driver.find_element(By.ID, "j_password")
+        
+        p.send_keys(PASSWORD)
+        
+        try:
+            btn = WebDriverWait(driver, 20).until(
+                EC.element_to_be_clickable((By.ID, "submitButton")))
+            driver.execute_script("arguments[0].click();", btn)
+        except TimeoutException:
+            print("  ⚠️ Tombol submit tidak klikable, mencoba kirim Enter...")
+            p.send_keys(Keys.RETURN)
 
-        p_field.clear()
-        p_field.send_keys(PASSWORD)
-
-        clicked = False
-        for btn_sel in [
-            (By.ID, "submitButton"),
-            (By.CSS_SELECTOR, "button[type='submit'], input[type='submit']"),
-        ]:
-            btns = driver.find_elements(*btn_sel)
-            if btns:
-                driver.execute_script("arguments[0].click();", btns[0])
-                clicked = True
-                break
-
-        if not clicked:
-            p_field.send_keys(Keys.RETURN)
-
-        driver.switch_to.default_content()
         time.sleep(10)
         print("  ✅ Login Berhasil")
-        return True
-
+        
+    except TimeoutException:
+        print("  ❌ ERROR: Elemen login tidak muncul setelah 40 detik.")
+        driver.save_screenshot("/tmp/error_login.png") 
+        raise
     except Exception as e:
         print(f"  ❌ ERROR Login: {e}")
-        try:
-            driver.save_screenshot("/tmp/error_login.png")
-        except Exception:
-            pass
-        return False
+        raise
 
 def click_apply_dialog(driver):
     print("\n  🔵 Klik Apply ...")
@@ -1540,24 +1446,18 @@ def run_all_shared(gc, cells):
             print(f"  ✅  CDP download path: {DOWNLOAD_DIR}")
         except Exception as e: print(f"  ⚠️  CDP: {e}")
 
-        jasper_cells = [c for c in cells if c in (2, 3, 4, 6, 7)]
-        jasper_ok = False
+        jasper_cells = [c for c in cells if c in (2, 3, 4 , 6 , 7)]
         if jasper_cells:
             print("\n" + "="*60)
             print("  🔑  LOGIN JASPER (1x untuk semua Cell 2/3/4/6/7)")
             print("="*60)
-            jasper_ok = do_login(driver)
+            do_login(driver)
 
         first_tab = driver.window_handles[0]
         for cell in cells:
-            if cell in (2, 3, 4, 6, 7):
-                if not jasper_ok:
-                    print(f"  ⏭️  Cell {cell} dilewati karena login Jasper gagal.")
-                    continue
-                try:
-                    driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
-                except Exception:
-                    pass
+            if cell in (2, 3, 4 ,6 ,7):
+                try: driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
+                except: pass
                 open_new_tab(driver)
                 if   cell == 2: run_cell2(driver, gc)
                 elif cell == 3: run_cell3(driver, gc)
@@ -1565,12 +1465,12 @@ def run_all_shared(gc, cells):
                 elif cell == 6: run_cell6(driver, gc)
                 elif cell == 7: run_cell7(driver, gc)
                 driver.switch_to.window(first_tab)
-                print("  ↩️   Kembali ke tab utama")
+                print(f"  ↩️   Kembali ke tab utama")
             elif cell == 5:
                 open_new_tab(driver)
                 run_cell5(driver, gc)
                 driver.switch_to.window(first_tab)
-                print("  ↩️   Kembali ke tab utama")
+                print(f"  ↩️   Kembali ke tab utama")
 
     finally:
         try: driver.quit()
