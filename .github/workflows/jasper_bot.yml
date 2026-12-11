@@ -36,10 +36,34 @@ jobs:
 
       - name: Install dependencies
         run: |
+          pip install --upgrade pip
           pip install selenium webdriver-manager gspread google-auth openpyxl xlrd
 
       - name: Install Chrome
         uses: browser-actions/setup-chrome@v1
+
+      - name: Konfigurasi & Cek DNS Jaringan
+        env:
+          HOSTS_ENTRIES: ${{ secrets.HOSTS_ENTRIES }}
+          CUSTOM_DNS:    ${{ secrets.CUSTOM_DNS }}
+        run: |
+          mkdir -p /tmp/screenshots /tmp/jasper_downloads /tmp/jasper_exports /tmp/erp_downloads
+
+          # Tambahkan mapping IP manual ke /etc/hosts jika diset di GitHub Secrets
+          if [ -n "$HOSTS_ENTRIES" ]; then
+            echo "Menambahkan HOSTS_ENTRIES ke /etc/hosts..."
+            printf "\n%s\n" "$HOSTS_ENTRIES" | sudo -n tee -a /etc/hosts > /dev/null || echo "⚠️ Butuh passwordless sudo untuk edit /etc/hosts"
+          fi
+
+          # Gunakan IP DNS server kantor jika CUSTOM_DNS diset di GitHub Secrets
+          if [ -n "$CUSTOM_DNS" ]; then
+            echo "Mengatur nameserver ke $CUSTOM_DNS..."
+            echo "nameserver $CUSTOM_DNS" | sudo -n tee /etc/resolv.conf > /dev/null || echo "⚠️ Butuh passwordless sudo untuk edit /etc/resolv.conf"
+          fi
+
+          echo "=== Cek Resolusi Domain ==="
+          getent hosts report.tangki.id || echo "⚠️ report.tangki.id belum ter-resolve"
+          getent hosts erp.tangki.id || echo "⚠️ erp.tangki.id belum ter-resolve"
 
       - name: Run JasperBot
         env:
@@ -60,6 +84,7 @@ jobs:
               CELL_ARGS="$CELL_ARGS --cell $c"
             done
           fi
+
           # Bangun argumen deadline
           DEADLINE="${{ github.event.inputs.deadline }}"
           DEADLINE_ARG=""
@@ -69,6 +94,7 @@ jobs:
           else
             echo "🔄 MODE BIASA: jalankan semua cell"
           fi
+
           python -u jasper_bot.py $CELL_ARGS $DEADLINE_ARG
 
       - name: Upload Screenshots
