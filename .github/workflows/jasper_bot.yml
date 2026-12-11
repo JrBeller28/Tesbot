@@ -2,7 +2,7 @@ name: Run JasperBot
 
 on:
   schedule:
-    - cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
+- cron: "0 19 * * *"  # 02:00 WIB (19:00 UTC) setiap hari
   workflow_dispatch:
     inputs:
       cell:
@@ -15,7 +15,7 @@ on:
         default: ''
   push:
     branches:
-      - main
+- main
 
 concurrency:
   group: jasperbot
@@ -26,46 +26,22 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 30
     steps:
-      - name: Checkout repo
+- name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Setup Python
+- name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+- name: Install dependencies
         run: |
-          pip install --upgrade pip
           pip install selenium webdriver-manager gspread google-auth openpyxl xlrd
 
-      - name: Install Chrome
+- name: Install Chrome
         uses: browser-actions/setup-chrome@v1
 
-      - name: Konfigurasi & Cek DNS Jaringan
-        env:
-          HOSTS_ENTRIES: ${{ secrets.HOSTS_ENTRIES }}
-          CUSTOM_DNS:    ${{ secrets.CUSTOM_DNS }}
-        run: |
-          mkdir -p /tmp/screenshots /tmp/jasper_downloads /tmp/jasper_exports /tmp/erp_downloads
-
-          # Tambahkan mapping IP manual ke /etc/hosts jika diset di GitHub Secrets
-          if [ -n "$HOSTS_ENTRIES" ]; then
-            echo "Menambahkan HOSTS_ENTRIES ke /etc/hosts..."
-            printf "\n%s\n" "$HOSTS_ENTRIES" | sudo -n tee -a /etc/hosts > /dev/null || echo "⚠️ Butuh passwordless sudo untuk edit /etc/hosts"
-          fi
-
-          # Gunakan IP DNS server kantor jika CUSTOM_DNS diset di GitHub Secrets
-          if [ -n "$CUSTOM_DNS" ]; then
-            echo "Mengatur nameserver ke $CUSTOM_DNS..."
-            echo "nameserver $CUSTOM_DNS" | sudo -n tee /etc/resolv.conf > /dev/null || echo "⚠️ Butuh passwordless sudo untuk edit /etc/resolv.conf"
-          fi
-
-          echo "=== Cek Resolusi Domain ==="
-          getent hosts report.tangki.id || echo "⚠️ report.tangki.id belum ter-resolve"
-          getent hosts erp.tangki.id || echo "⚠️ erp.tangki.id belum ter-resolve"
-
-      - name: Run JasperBot
+- name: Run JasperBot
         env:
           JASPER_USERNAME:        ${{ secrets.JASPER_USERNAME }}
           JASPER_PASSWORD:        ${{ secrets.JASPER_PASSWORD }}
@@ -84,7 +60,6 @@ jobs:
               CELL_ARGS="$CELL_ARGS --cell $c"
             done
           fi
-
           # Bangun argumen deadline
           DEADLINE="${{ github.event.inputs.deadline }}"
           DEADLINE_ARG=""
@@ -94,10 +69,9 @@ jobs:
           else
             echo "🔄 MODE BIASA: jalankan semua cell"
           fi
-
           python -u jasper_bot.py $CELL_ARGS $DEADLINE_ARG
 
-      - name: Upload Screenshots
+- name: Upload Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -105,7 +79,7 @@ jobs:
           path: /tmp/screenshots/
           if-no-files-found: warn
 
-      - name: Upload Exports & Downloads
+- name: Upload Exports & Downloads
         if: always()
         uses: actions/upload-artifact@v4
         with:
