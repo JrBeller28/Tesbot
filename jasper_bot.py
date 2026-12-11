@@ -64,17 +64,28 @@ def init_gc():
 # =============================================================================
 def make_driver(download_dir=DOWNLOAD_DIR):
     opts = webdriver.ChromeOptions()
-    opts.add_argument("--headless")
+    opts.add_argument("--headless=new")
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
+    opts.add_argument("--disable-gpu")
+    opts.add_argument("--ignore-certificate-errors")
     opts.add_argument("--window-size=1920,1080")
-    # Tambahkan User-Agent agar tidak dicurigai sebagai bot standar
-    opts.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36")
-    
+    opts.add_argument(
+        "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+    )
+
+    # Opsional: aktifkan proxy jika report.tangki.id memblokir IP luar negeri
+    proxy = os.environ.get("PROXY_SERVER", "").strip()
+    if proxy:
+        opts.add_argument(f"--proxy-server={proxy}")
+        print(f"  🌐 Menggunakan Proxy: {proxy}")
+
+    # 'eager' membuat Selenium tidak hang menunggu gambar/CSS yang lambat
+    opts.page_load_strategy = "eager"
+
     d = webdriver.Chrome(options=opts)
-    
-    # PERBAIKAN: Perpanjang timeout load halaman untuk cegah error
-    d.set_page_load_timeout(180) 
+    d.set_page_load_timeout(180)
     d.set_script_timeout(120)
     d.implicitly_wait(0)
     return d
@@ -307,33 +318,40 @@ def force_export_xlsx(driver, retries=10, delay=10):
 
 def do_login(driver):
     print("  → Mencoba membuka halaman Login ...")
+    loaded = False
     for i in range(3):
         try:
             driver.get(f"{BASE_URL}/login.html")
             wait_ready(driver)
+            loaded = True
             break
         except Exception as e:
             print(f"  ⚠️ Gagal buka halaman (Percobaan {i+1}/3): {e}")
-            time.sleep(5)
-            if i == 2: raise e
+            time.sleep(10 * (i + 1))  # jeda bertahap: 10s, 20s, 30s
+
+    if not loaded:
+        print("  ❌ Server Jasper tidak dapat dijangkau (TIMEOUT). Melewati semua Cell Jasper.")
+        return False
 
     try:
         u_field = WebDriverWait(driver, 40).until(
-            EC.presence_of_element_located((By.ID, "j_username")))
+            EC.presence_of_element_located((By.ID, "j_username"))
+        )
         u_field.send_keys(USERNAME)
-        
+
         try:
             p = driver.find_element(By.ID, "j_password_pseudo")
             p.click()
             time.sleep(0.5)
-        except:
+        except Exception:
             p = driver.find_element(By.ID, "j_password")
-        
+
         p.send_keys(PASSWORD)
-        
+
         try:
             btn = WebDriverWait(driver, 20).until(
-                EC.element_to_be_clickable((By.ID, "submitButton")))
+                EC.element_to_be_clickable((By.ID, "submitButton"))
+            )
             driver.execute_script("arguments[0].click();", btn)
         except TimeoutException:
             print("  ⚠️ Tombol submit tidak klikable, mencoba kirim Enter...")
@@ -341,14 +359,15 @@ def do_login(driver):
 
         time.sleep(10)
         print("  ✅ Login Berhasil")
-        
-    except TimeoutException:
-        print("  ❌ ERROR: Elemen login tidak muncul setelah 40 detik.")
-        driver.save_screenshot("/tmp/error_login.png") 
-        raise
+        return True
+
     except Exception as e:
         print(f"  ❌ ERROR Login: {e}")
-        raise
+        try:
+            driver.save_screenshot("/tmp/error_login.png")
+        except Exception:
+            pass
+        return False
 
 def click_apply_dialog(driver):
     print("\n  🔵 Klik Apply ...")
@@ -998,13 +1017,15 @@ def run_cell6(driver, gc):
             exp = save_to_export(downloaded, "InventoryMove_InProgress")
             url = save_to_gsheet(gc, downloaded, "IM", "Inventory Move In Progress")
             try:
-                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                now_str = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
                 sh = gc.open_by_url(url)
-                worksheet = sh.worksheet("IM_IP")
+                worksheet = sh.worksheet("IM")  # Diperbaiki dari "IM_IP" ke "IM"
                 worksheet.update_acell('C3', f"Terakhir Ditarik: {now_str}")
                 print(f"  🕒  Waktu tarikan dicatat di GSheet sel C3 ({now_str}).")
-            except Exception as e: print(f"  ⚠️  Gagal update cell waktu di GSheet: {e}")
-            bot_footer(exp, url, "IM_IP")
+            except Exception as e:
+                print(f"  ⚠️  Gagal update cell waktu di GSheet: {e}")
+            bot_footer(exp, url, "IM")  # Diperbaiki dari "IM_IP" ke "IM"
+            
         else: print("\n  ⚠️  Download gagal")
     except Exception as e: print(f"\n  ❌  {e}\n{traceback.format_exc()}")
 # =============================================================================
@@ -1444,20 +1465,27 @@ def run_all_shared(gc, cells):
         try:
             driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
             print(f"  ✅  CDP download path: {DOWNLOAD_DIR}")
-        except Exception as e: print(f"  ⚠️  CDP: {e}")
+        except Exception as e:
+            print(f"  ⚠️  CDP: {e}")
 
-        jasper_cells = [c for c in cells if c in (2, 3, 4 , 6 , 7)]
+        jasper_cells = [c for c in cells if c in (2, 3, 4, 6, 7)]
+        jasper_ok = False
         if jasper_cells:
             print("\n" + "="*60)
             print("  🔑  LOGIN JASPER (1x untuk semua Cell 2/3/4/6/7)")
             print("="*60)
-            do_login(driver)
+            jasper_ok = do_login(driver)
 
         first_tab = driver.window_handles[0]
         for cell in cells:
-            if cell in (2, 3, 4 ,6 ,7):
-                try: driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
-                except: pass
+            if cell in (2, 3, 4, 6, 7):
+                if not jasper_ok:
+                    print(f"  ⏭️  Cell {cell} dilewati karena login Jasper gagal.")
+                    continue
+                try:
+                    driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR})
+                except Exception:
+                    pass
                 open_new_tab(driver)
                 if   cell == 2: run_cell2(driver, gc)
                 elif cell == 3: run_cell3(driver, gc)
@@ -1465,16 +1493,18 @@ def run_all_shared(gc, cells):
                 elif cell == 6: run_cell6(driver, gc)
                 elif cell == 7: run_cell7(driver, gc)
                 driver.switch_to.window(first_tab)
-                print(f"  ↩️   Kembali ke tab utama")
+                print("  ↩️   Kembali ke tab utama")
             elif cell == 5:
                 open_new_tab(driver)
                 run_cell5(driver, gc)
                 driver.switch_to.window(first_tab)
-                print(f"  ↩️   Kembali ke tab utama")
+                print("  ↩️   Kembali ke tab utama")
 
     finally:
-        try: driver.quit()
-        except: pass
+        try:
+            driver.quit()
+        except Exception:
+            pass
         print("\n  🔒  Browser ditutup (1x)")
 
 if __name__ == "__main__":
